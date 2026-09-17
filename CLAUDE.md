@@ -88,7 +88,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Local development
 
-See [`docs/development/`](./docs/development/) for the setup + requirements overview, or jump straight to [`docs/development/local-dev.md`](./docs/development/local-dev.md) for the runbook (port map, compose profiles, pprof workflow, troubleshooting). TL;DR: `mise install && cp .env.example .env && make compose-up && make serve` (the matching worker is `make work`).
+See [`docs/development/`](./docs/development/) for the setup + requirements overview, or jump straight to [`docs/development/local-dev.md`](./docs/development/local-dev.md) for the runbook (port map, compose profiles, pprof workflow, troubleshooting). TL;DR: `mise install && cp .env.example .env && cp config.example.yaml config.yaml && make dev-up && make serve` (`dev-up` chains `compose-up` + wait-for-postgres + `migrate`; the matching worker is `make work`).
+
+**Config file resolution.** The YAML config path follows the precedence `-c <path>` flag > `RFC_API_CONFIG` env > `/etc/rfc-api/config.yaml` (the prod default). `config.ResolveFilePath(flagVal)` in `internal/config/` owns the resolution since `os.Getenv` is restricted to that package. `worker.source_repos` only lives in YAML — slices of structs can't be expressed as env vars, so this is the one knob that *requires* a config file. Everything else has env-var equivalents. The shared `loadCmdConfig(name, args)` helper in `cmd/rfc-api/main.go` is the standard flag-parse + load boilerplate for subcommands whose only flag is `-c`; subcommands with extra flags (e.g. `reindex` with `--dry-run` / `--check-drift`) build their own FlagSet.
 
 Dev deps run in `docker compose` via profile-tagged services (`postgres`, `meilisearch` default; `keycloak`, `otel-collector`, `jaeger`, `prometheus`, `grafana`, `loki`, `alloy` opt-in). The `rfc-api` binary itself is **never** run inside compose — always host-run via `go run` or `make run-local`. `docker build` is reserved for goreleaser / CI / release.
 
@@ -106,7 +108,7 @@ All workflows go through the `Makefile`. Run `make help` for the full list.
 - `make ci` — full CI locally: lint + test + build + license-check.
 - `make license-check` — allowed licenses: Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0.
 - `make release-local` — `goreleaser --snapshot --clean --skip=publish --skip=sign`.
-- `make release TAG=vX.Y.Z` — tags and pushes; the `release.yml` workflow does the rest.
+- `make release TAG=vX.Y.Z` — manual / out-of-band tag + push. **Not the normal path** — `release.yml` is push-to-main-triggered and auto-bumps the version from the merged PR's `major` / `minor` / `patch` label. Use this manual target only for backfilling, hotfix tags from non-main branches, or anything that needs to bypass the label-driven bump.
 - `make smoke` — CLI smoke tests (help / version / unknown / serve / work).
 - `make smoke-soak` — synthetic-traffic soak with goroutine-leak check; default `SOAK_DURATION=120` s, set `SOAK_DURATION=3600` for the 60-minute IMPL-0001 target.
 - `make compose-up` / `compose-up-auth` / `compose-up-obs` / `compose-up-full` — bring up dev dep profiles.
@@ -152,7 +154,7 @@ Before proposing architectural changes or writing code, check the relevant doc's
 - `.github/workflows/ci.yml` — lint, test (with Codecov), govulncheck + Trivy, goreleaser `build --snapshot`, and **docker bake** (`docker-bake.hcl`, target `ci`) with GHA cache.
 - `docker-bake.hcl` — `ci` target cross-builds `linux/amd64` + `linux/arm64`; `local` target single-arch dev image. `VERSION` / `COMMIT` / `REGISTRY` / `IMAGE_NAME` / `IMAGE_TAG` variables; `make release-local` smoke uses `docker buildx bake local --load`.
 - `Dockerfile` — multi-stage `golang:1.26.1-alpine` builder → `gcr.io/distroless/static:nonroot` runtime. Build cache mounts, `-trimpath -ldflags -s -w` with `main.version` / `main.commit` injected from bake vars. Never built via compose.
-- `.github/workflows/release.yml` — tag-triggered goreleaser release.
+- `.github/workflows/release.yml` — **push-to-main-triggered**, not tag-triggered. Reads the merged PR's labels (`major` / `minor` / `patch`) via a version-bump action, computes the next semver tag, pushes it, and goreleaser-publishes from that tag. `dont-release` is the explicit skip. So: merging a labeled PR is enough — no `make release` needed. Forgetting the label silently produces no tag.
 - `.github/workflows/pr-labels.yml` + `.github/labeler.yml` — branch-prefix auto-labeling (`feat/`, `fix/`, `chore/`, `docs/`, `bug/`). When creating branches, use those prefixes so the label automation works.
 - `scripts/labels.sh` — one-time GitHub label bootstrap.
 
